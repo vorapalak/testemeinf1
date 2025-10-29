@@ -1,0 +1,191 @@
+name: mas-terraform-infra-pr-validation-$(Date:yyyyMMdd)$(Rev:.r)
+
+# Disable CI trigger
+trigger: none
+
+# PR trigger configuration
+pr:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - terraform/env/*
+      - terraform/*
+
+variables:
+  # Using dev variables as base - you may need to adjust these
+  - group: "mas-api-dev-app-variables"
+
+stages:
+  - stage: Terraform_Plan_Dev
+    displayName: "Terraform Plan - Dev Environment"
+    jobs:
+      - job: terraform_plan_dev
+        displayName: "Run Terraform Plan for Dev"
+        pool: "$(buildPool)"
+        continueOnError: true # Continue even if this job fails
+        steps:
+          - task: TerraformInstaller@1
+            displayName: "Install Terraform"
+            inputs:
+              terraformVersion: "latest"
+
+          - script: terraform fmt -check -recursive
+            displayName: "Check Terraform Formatting"
+            workingDirectory: "$(terraform_WorkingDirectory)"
+            continueOnError: true # Continue even if formatting check fails
+
+          - script: |
+              # Install tflint
+              curl -s https://raw.githubusercontent.com/terraform-linters/tflint/master/install_linux.sh | bash
+              # Initialize tflint
+              tflint --init
+              # Run tflint (continue on errors)
+              tflint --recursive --format=compact
+            displayName: "Run TFLint to validate terraform code"
+            workingDirectory: "$(terraform_WorkingDirectory)"
+            continueOnError: true # Continue even if tflint fails
+
+          - task: TerraformTask@5
+            displayName: "Terraform Init - Dev"
+            inputs:
+              provider: "azurerm"
+              command: "init"
+              workingDirectory: "$(terraform_WorkingDirectory)"
+              backendServiceArm: "$(azureServiceConnection)"
+              backendAzureRmOverrideSubscriptionID: "$(subscription)"
+              backendAzureRmResourceGroupName: "$(terraform_backendResourceGroup)"
+              backendAzureRmStorageAccountName: "$(terraform_backendStorageAccount)"
+              backendAzureRmContainerName: "$(terraform_backendContainer)"
+              backendAzureRmKey: "$(terraform_backendKey)"
+            continueOnError: true
+
+          - script: terraform validate
+            displayName: "Terraform Validate - Dev"
+            workingDirectory: "$(terraform_WorkingDirectory)"
+            continueOnError: true
+
+          - task: TerraformTask@5
+            displayName: "Terraform Plan - Dev"
+            inputs:
+              provider: "azurerm"
+              command: "plan"
+              workingDirectory: "$(terraform_WorkingDirectory)"
+              commandOptions: >
+                -var-file=dev/mas-dev.auto.tfvars
+                -var="container_name=$(containerAppName)" 
+                -var="container_image=$(acrLoginServer)/$(acr_repository):latest" 
+                -var="container_cpu=$(containerCpu)" 
+                -var="container_memory=$(containerMemory)" 
+                -var="min_replicas=$(minReplicas)" 
+                -var="max_replicas=$(maxReplicas)" 
+                -var="ingress_external_enabled=$(ingressExternalEnabled)" 
+                -var="ingress_target_port=$(ingressTargetPort)" 
+                -var="ingress_transport=$(ingressTransport)" 
+                -input=false -detailed-exitcode
+              environmentServiceNameAzureRM: "$(azureServiceConnection)"
+              environmentAzureRmOverrideSubscriptionID: "$(subscription)"
+            continueOnError: true # Continue even if plan fails
+            name: TerraformPlanDev
+
+  # - stage: Terraform_Plan_Prod
+  #   displayName: "Terraform Plan - Prod Environment"
+  #   dependsOn: [] # Run in parallel with dev stage
+  #   jobs:
+  #     - job: terraform_plan_prod
+  #       displayName: "Run Terraform Plan for Prod"
+  #       pool: "$(buildPool)"
+  #       continueOnError: true # Continue even if this job fails
+  #       variables:
+  #         # Override variables for prod environment
+  #         # You may need to create a separate variable group for prod
+  #         - group: "mas-api-prod-cus-app-variables" # Assuming prod variable group exists
+  #       steps:
+  #         - task: TerraformInstaller@1
+  #           displayName: "Install Terraform"
+  #           inputs:
+  #             terraformVersion: "latest"
+
+  #         - script: terraform fmt -check -recursive
+  #           displayName: "Check Terraform Formatting"
+  #           workingDirectory: "$(terraform_WorkingDirectory)"
+  #           continueOnError: true # Continue even if formatting check fails
+
+  #         - script: |
+  #             # Install tflint
+  #             curl -s https://raw.githubusercontent.com/terraform-linters/tflint/master/install_linux.sh | bash
+  #             # Initialize tflint
+  #             tflint --init
+  #             # Run tflint (continue on errors)
+  #             tflint --recursive --format=compact
+  #           displayName: "Run TFLint to validate terraform code"
+  #           workingDirectory: "$(terraform_WorkingDirectory)"
+  #           continueOnError: true # Continue even if tflint fails
+
+  #         - task: TerraformTask@5
+  #           displayName: "Terraform Init - Prod"
+  #           inputs:
+  #             provider: "azurerm"
+  #             command: "init"
+  #             workingDirectory: "$(terraform_WorkingDirectory)"
+  #             backendServiceArm: "$(azureServiceConnection)"
+  #             backendAzureRmOverrideSubscriptionID: "$(subscription)"
+  #             backendAzureRmResourceGroupName: "$(terraform_backendResourceGroup)"
+  #             backendAzureRmStorageAccountName: "$(terraform_backendStorageAccount)"
+  #             backendAzureRmContainerName: "$(terraform_backendContainer)"
+  #             backendAzureRmKey: "$(terraform_backendKey_Prod)" # Assuming different key for prod
+  #           continueOnError: true
+
+  #         - script: terraform validate
+  #           displayName: "Terraform Validate - Prod"
+  #           workingDirectory: "$(terraform_WorkingDirectory)"
+  #           continueOnError: true
+
+  #         - task: TerraformTask@5
+  #           displayName: "Terraform Plan - Prod"
+  #           inputs:
+  #             provider: "azurerm"
+  #             command: "plan"
+  #             workingDirectory: "$(terraform_WorkingDirectory)"
+  #             commandOptions: >
+  #               -var-file=prod/mas-prod.auto.tfvars
+  #               -var="container_name=$(containerAppName)"
+  #               -var="container_image=$(acrLoginServer)/$(acr_repository):latest"
+  #               -var="container_cpu=$(containerCpu)"
+  #               -var="container_memory=$(containerMemory)"
+  #               -var="min_replicas=$(minReplicas)"
+  #               -var="max_replicas=$(maxReplicas)"
+  #               -var="ingress_external_enabled=$(ingressExternalEnabled)"
+  #               -var="ingress_target_port=$(ingressTargetPort)"
+  #               -var="ingress_transport=$(ingressTransport)"
+  #               -input=false -detailed-exitcode
+  #             environmentServiceNameAzureRM: "$(azureServiceConnection)"
+  #             environmentAzureRmOverrideSubscriptionID: "$(subscription)"
+  #           continueOnError: true # Continue even if plan fails
+  #           name: TerraformPlanProd
+
+  # - stage: Summary
+  #   displayName: "PR Validation Summary"
+  #   dependsOn:
+  #     - Terraform_Plan_Dev
+  #     - Terraform_Plan_Prod
+  #   condition: always() # Always run this stage regardless of previous stage results
+  #   jobs:
+  #     - job: summary
+  #       displayName: "Validation Summary"
+  #       pool: "$(buildPool)"
+  #       steps:
+  #         - script: |
+  #             echo "========================================"
+  #             echo "PR Validation Summary"
+  #             echo "========================================"
+  #             echo "This pipeline validates Terraform plans for both dev and prod environments."
+  #             echo "Even if there are errors, the pipeline continues to provide feedback."
+  #             echo ""
+  #             echo "Dev Environment Plan: Check the logs above for details"
+  #             echo "Prod Environment Plan: Check the logs above for details"
+  #             echo ""
+  #             echo "Review all outputs before merging the PR."
+  #             echo "========================================"
+  #           displayName: "Display Summary"

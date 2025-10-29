@@ -1,0 +1,145 @@
+name: mas-terraform-infra-dev-$(Date:yyyyMMdd)$(Rev:.r)
+
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - terraform/env/dev/mas-dev.auto.tfvars
+
+variables:
+  - group: "mas-api-dev-app-variables"
+
+stages:
+  - stage: Terraform_Init_Plan
+    displayName: "Terraform: Init and Plan"
+    jobs:
+      - job: terraform_plan
+        displayName: "Run Terraform Format, Init, Validate, and Plan"
+        pool: "$(buildPool)"
+        steps:
+          - task: TerraformInstaller@1
+            displayName: "Install Terraform"
+            inputs:
+              terraformVersion: "latest"
+
+          - script: terraform fmt -check -recursive
+            displayName: "Check Terraform Formatting"
+            workingDirectory: "$(terraform_WorkingDirectory)"
+
+          - script: |
+              # Install tflint
+              curl -s https://raw.githubusercontent.com/terraform-linters/tflint/master/install_linux.sh | bash
+              # Initialize tflint
+              tflint --init
+              # Run tflint and fail on errors
+              tflint --recursive --format=compact
+            displayName: "Run TFLint to validate terraform code"
+            workingDirectory: "$(terraform_WorkingDirectory)"
+            failOnStderr: true
+
+          - task: TerraformTask@5
+            displayName: "Terraform Init"
+            inputs:
+              provider: "azurerm"
+              command: "init"
+              workingDirectory: "$(terraform_WorkingDirectory)"
+              backendServiceArm: "$(azureServiceConnection)"
+              backendAzureRmOverrideSubscriptionID: "$(subscription)"
+              backendAzureRmResourceGroupName: "$(terraform_backendResourceGroup)"
+              backendAzureRmStorageAccountName: "$(terraform_backendStorageAccount)"
+              backendAzureRmContainerName: "$(terraform_backendContainer)"
+              backendAzureRmKey: "$(terraform_backendKey)"
+
+          - script: terraform validate
+            displayName: "Terraform Validate"
+            workingDirectory: "$(terraform_WorkingDirectory)"
+
+          - task: TerraformTask@5
+            displayName: "Terraform Plan"
+            inputs:
+              provider: "azurerm"
+              command: "plan"
+              workingDirectory: "$(terraform_WorkingDirectory)"
+              commandOptions: >
+                -var-file=$(terraform_tfvarsFile) 
+                -var="container_name=$(containerAppName)" 
+                -var="container_image=$(acrLoginServer)/$(acr_repository):latest" 
+                -var="container_cpu=$(containerCpu)" 
+                -var="container_memory=$(containerMemory)" 
+                -var="min_replicas=$(minReplicas)" 
+                -var="max_replicas=$(maxReplicas)" 
+                -var="ingress_external_enabled=$(ingressExternalEnabled)" 
+                -var="ingress_target_port=$(ingressTargetPort)" 
+                -var="ingress_transport=$(ingressTransport)" 
+                -input=false -detailed-exitcode
+              environmentServiceNameAzureRM: "$(azureServiceConnection)"
+              environmentAzureRmOverrideSubscriptionID: "$(subscription)"
+            name: TerraformPlan
+
+  - stage: Manual_Approval
+    displayName: "Review and Approve Terraform Plan"
+    dependsOn: Terraform_Init_Plan
+    condition: succeeded()
+    jobs:
+      - deployment: approve_plan
+        displayName: "Manual Approval Required"
+        pool: "$(buildPool)"
+        environment: "terraform-approval-dev"
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - script: |
+                    echo "Terraform plan has been reviewed and approved"
+                    echo "Proceeding with infrastructure deployment..."
+                  displayName: "Approval Confirmation"
+
+  - stage: Terraform_Apply
+    displayName: "Terraform: Apply"
+    dependsOn: Manual_Approval
+    condition: succeeded()
+    jobs:
+      - job: terraform_apply
+        displayName: "Apply Terraform Plan"
+        pool: "$(buildPool)"
+        steps:
+          - task: TerraformInstaller@1
+            displayName: "Install Terraform"
+            inputs:
+              terraformVersion: "latest"
+
+          - task: TerraformTask@5
+            displayName: "Terraform Init"
+            inputs:
+              provider: "azurerm"
+              command: "init"
+              workingDirectory: "$(terraform_WorkingDirectory)"
+              backendServiceArm: "$(azureServiceConnection)"
+              backendAzureRmOverrideSubscriptionID: "$(subscription)"
+              backendAzureRmResourceGroupName: "$(terraform_backendResourceGroup)"
+              backendAzureRmStorageAccountName: "$(terraform_backendStorageAccount)"
+              backendAzureRmContainerName: "$(terraform_backendContainer)"
+              backendAzureRmKey: "$(terraform_backendKey)"
+
+          - task: TerraformTask@5
+            displayName: "Terraform Apply"
+            inputs:
+              provider: "azurerm"
+              command: "apply"
+              workingDirectory: "$(terraform_WorkingDirectory)"
+              commandOptions: >
+                -var-file=$(terraform_tfvarsFile) 
+                -var="container_name=$(containerAppName)" 
+                -var="container_image=$(acrLoginServer)/$(acr_repository):latest" 
+                -var="container_cpu=$(containerCpu)" 
+                -var="container_memory=$(containerMemory)" 
+                -var="min_replicas=$(minReplicas)" 
+                -var="max_replicas=$(maxReplicas)" 
+                -var="ingress_external_enabled=$(ingressExternalEnabled)" 
+                -var="ingress_target_port=$(ingressTargetPort)" 
+                -var="ingress_transport=$(ingressTransport)" 
+                -input=false -auto-approve
+              environmentServiceNameAzureRM: "$(azureServiceConnection)"
+              environmentAzureRmOverrideSubscriptionID: "$(subscription)"
